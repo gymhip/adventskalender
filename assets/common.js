@@ -271,6 +271,15 @@
         href: u.href,
       };
     }
+    // Lumi (H5P-Inhalte, z. B. interaktive Videos): Teilen-Link /run/<id> oder Einbett-Link /api/v1/run/<id>/embed
+    const lu = host === "app.lumi.education" && /^\/(?:api\/v1\/)?run\/([\w-]+)/.exec(path);
+    if (lu) {
+      return {
+        kind: "embed", provider: "Lumi", label: "Interaktiver Inhalt (Lumi/H5P)", ratio: "16/9", h5p: true,
+        note: "Beim Abspielen werden Daten an Lumi übertragen – bei eingebundenen Videos auch an deren Anbieter, etwa YouTube.",
+        src: `https://app.lumi.education/api/v1/run/${lu[1]}/embed`, href: u.href,
+      };
+    }
     // Vimeo
     const vm = host === "vimeo.com" && /^\/(\d+)/.exec(path);
     if (vm) return { kind: "embed", provider: "Vimeo", label: "Vimeo-Video", ratio: "16/9", src: `https://player.vimeo.com/video/${vm[1]}?dnt=1&autoplay=1`, href: u.href };
@@ -314,13 +323,40 @@
     return f;
   }
 
+  /* H5P-Inhalte melden ihre Höhe per postMessage (Protokoll von h5p-resizer.js).
+     So wächst der Rahmen mit dem Inhalt, z. B. wenn Fragen im Video erscheinen. */
+  const H5P_ORIGINS = ["https://app.lumi.education"];
+  window.addEventListener("message", (e) => {
+    const d = e.data;
+    if (!H5P_ORIGINS.includes(e.origin) || !d || d.context !== "h5p") return;
+    const frame = [...document.querySelectorAll("iframe.h5p-frame")].find((f) => f.contentWindow === e.source);
+    if (!frame) return;
+    const reply = (action) => e.source.postMessage({ context: "h5p", action }, e.origin);
+    if (d.action === "hello") reply("hello");
+    else if (d.action === "prepareResize") {
+      if (frame.clientHeight !== d.scrollHeight || d.scrollHeight !== d.clientHeight) {
+        frame.style.height = d.clientHeight + "px";
+        reply("resizePrepared");
+      }
+    } else if (d.action === "resize" && d.scrollHeight > 50) {
+      frame.closest(".embed")?.classList.add("is-sized");
+      frame.style.height = d.scrollHeight + "px";
+    }
+  });
+
   function embedBlock(info, { autoload = false } = {}) {
-    const box = A.el(`<div class="embed ${info.height ? "embed--fixed" : ""}"></div>`);
+    const box = A.el(`<div class="embed ${info.height ? "embed--fixed" : ""} ${info.h5p ? "embed--h5p" : ""}"></div>`);
     if (info.height) box.style.height = info.height + "px";
     else box.style.aspectRatio = info.ratio || "16/9";
     if (info.ratio === "9/16") box.classList.add("embed--portrait");
 
-    const load = () => { box.innerHTML = ""; box.appendChild(embedFrame(info)); box.classList.add("is-loaded"); };
+    const load = () => {
+      box.innerHTML = "";
+      const f = embedFrame(info);
+      if (info.h5p) { f.classList.add("h5p-frame"); f.loading = "eager"; }
+      box.appendChild(f);
+      box.classList.add("is-loaded");
+    };
     if (autoload || consentFor(info.provider)) { load(); return box; }
 
     const icon = /Podcast|Spotify/.test(info.label)
@@ -330,7 +366,7 @@
       <div class="consent">
         <button type="button" class="consent__play" aria-label="${A.esc(info.label)} laden">${icon}</button>
         <p class="consent__title">${A.esc(info.label)}</p>
-        <p class="consent__note">Beim Abspielen werden Daten an ${A.esc(info.provider)} übertragen.</p>
+        <p class="consent__note">${A.esc(info.note || `Beim Abspielen werden Daten an ${info.provider} übertragen.`)}</p>
         <label class="consent__remember"><input type="checkbox"> ${A.esc(info.provider)} künftig direkt laden</label>
       </div>`);
     consent.querySelector(".consent__play").addEventListener("click", () => {
